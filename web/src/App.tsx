@@ -14,6 +14,7 @@ import {
   getSettings,
   importOPML,
   listAdapters,
+  listAlertDeliveries,
   listArchives,
   listArticles,
   listClusters,
@@ -51,6 +52,7 @@ import type {
   SourceRecord,
   SSEStatus,
 } from './api';
+import AlertsPanel from './components/AlertsPanel';
 import ArchivesPanel from './components/ArchivesPanel';
 import BiasComparisonView from './components/BiasComparisonView';
 import ClusterCard from './components/ClusterCard';
@@ -76,7 +78,7 @@ import {
   safeExternalURL,
 } from './utils';
 
-type TabKey = 'feed' | 'sources' | 'adapters' | 'archives' | 'security';
+type TabKey = 'feed' | 'sources' | 'adapters' | 'alerts' | 'archives' | 'security';
 type FeedViewMode = 'clusters' | 'articles';
 type WindowOption = '1h' | '24h' | '7d' | '30d' | 'all';
 type SortOption = 'trending' | 'recent' | 'sources';
@@ -196,6 +198,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [loginUsername, setLoginUsername] = useState('admin');
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginTOTPCode, setLoginTOTPCode] = useState('');
+  const [loginRequiresTOTP, setLoginRequiresTOTP] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>('feed');
@@ -213,6 +217,8 @@ export default function App() {
   const [clusters, setClusters] = useState<ClusterSummary[]>([]);
   const [archives, setArchives] = useState<ArchiveRecord[]>([]);
   const [loadingArchives, setLoadingArchives] = useState<boolean>(false);
+  const [alertDeliveriesCount, setAlertDeliveriesCount] = useState<number>(0);
+  const [alertsRefreshKey, setAlertsRefreshKey] = useState<number>(0);
 
   // Reader modal & article quick actions state
   const [readerTarget, setReaderTarget] = useState<ReaderTarget | null>(null);
@@ -313,6 +319,7 @@ export default function App() {
   const sseRefreshTimerRef = useRef<number | null>(null);
   const sseClusterRefreshRef = useRef<boolean>(false);
   const sseArchiveRefreshRef = useRef<boolean>(false);
+  const sseAlertRefreshRef = useRef<boolean>(false);
 
   const authAllowed =
     !authLoading && authStatus !== null && (!authStatus.auth_required || authStatus.authenticated);
@@ -341,6 +348,15 @@ export default function App() {
     },
     [checkAuthStatus],
   );
+
+  const refreshAuthStatusSilently = useCallback(async () => {
+    try {
+      const status = await getAuthStatus();
+      setAuthStatus(status);
+    } catch (err) {
+      handleUnauthorized(err);
+    }
+  }, [handleUnauthorized]);
 
   const fetchCoreData = useCallback(async () => {
     try {
@@ -436,6 +452,15 @@ export default function App() {
     }
   }, [handleUnauthorized]);
 
+  const fetchAlertDeliveriesCount = useCallback(async () => {
+    try {
+      const items = await listAlertDeliveries(50);
+      setAlertDeliveriesCount(asArray(items).length);
+    } catch (err) {
+      if (handleUnauthorized(err)) return;
+    }
+  }, [handleUnauthorized]);
+
   const fetchClusterDetail = useCallback(
     async (clusterId: string) => {
       setLoadingClusterDetail(true);
@@ -468,7 +493,8 @@ export default function App() {
     void fetchCoreData();
     void fetchSettingsData(false);
     void fetchArchives();
-  }, [authAllowed, fetchArchives, fetchCoreData, fetchSettingsData]);
+    void fetchAlertDeliveriesCount();
+  }, [authAllowed, fetchAlertDeliveriesCount, fetchArchives, fetchCoreData, fetchSettingsData]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -491,7 +517,7 @@ export default function App() {
     if (!authAllowed) return;
     const unsubscribe = subscribeEvents({
       onStatus: setSseStatus,
-      onEvent: ({ event }) => {
+      onEvent: ({ event, data }) => {
         setLastEventLabel(event);
         if (event === 'cluster.updated' || event === 'feed.polled') {
           sseClusterRefreshRef.current = true;
@@ -499,16 +525,48 @@ export default function App() {
         if (event === 'archive.completed') {
           sseArchiveRefreshRef.current = true;
         }
+        if (event === 'alert.fired') {
+          sseAlertRefreshRef.current = true;
+          let detailText = 'New alert triggered.';
+          if (data && typeof data === 'object') {
+            const payload = data as {
+              rule_name?: unknown;
+              headline?: unknown;
+              cluster_headline?: unknown;
+            };
+            const ruleName = typeof payload.rule_name === 'string' ? payload.rule_name.trim() : '';
+            const headline =
+              typeof payload.cluster_headline === 'string'
+                ? payload.cluster_headline.trim()
+                : typeof payload.headline === 'string'
+                  ? payload.headline.trim()
+                  : '';
+            if (ruleName && headline) {
+              detailText = `Alert fired (${ruleName}): ${headline}`;
+            } else if (ruleName) {
+              detailText = `Alert fired: ${ruleName}`;
+            } else if (headline) {
+              detailText = `Alert fired: ${headline}`;
+            }
+          }
+          setNotice({ tone: 'info', text: detailText });
+        }
         if (sseRefreshTimerRef.current !== null) {
           window.clearTimeout(sseRefreshTimerRef.current);
         }
         sseRefreshTimerRef.current = window.setTimeout(() => {
           const shouldRefreshClusters = sseClusterRefreshRef.current;
           const shouldRefreshArchives = sseArchiveRefreshRef.current;
+          const shouldRefreshAlerts = sseAlertRefreshRef.current;
           sseClusterRefreshRef.current = false;
           sseArchiveRefreshRef.current = false;
+          sseAlertRefreshRef.current = false;
           if (shouldRefreshArchives) {
             void fetchArchives();
+          }
+          if (shouldRefreshAlerts) {
+            void fetchAlertDeliveriesCount();
+            setAlertsRefreshKey((prev) => prev + 1);
           }
           void fetchCoreData();
           void fetchArticles(searchQueryRef.current);
@@ -528,7 +586,15 @@ export default function App() {
       }
       unsubscribe();
     };
-  }, [authAllowed, fetchArchives, fetchArticles, fetchClusterDetail, fetchClusters, fetchCoreData]);
+  }, [
+    authAllowed,
+    fetchAlertDeliveriesCount,
+    fetchArchives,
+    fetchArticles,
+    fetchClusterDetail,
+    fetchClusters,
+    fetchCoreData,
+  ]);
 
   const sourceMaps = useMemo(() => {
     const byId = new Map<string, SourceRecord>();
@@ -599,6 +665,10 @@ export default function App() {
     if (tab === 'archives') {
       void fetchArchives();
     }
+    if (tab === 'alerts') {
+      void fetchAlertDeliveriesCount();
+      setAlertsRefreshKey((prev) => prev + 1);
+    }
   };
 
   const handleLogin = async (evt: FormEvent) => {
@@ -607,14 +677,34 @@ export default function App() {
       setAuthError('Enter both username and password.');
       return;
     }
+    if (loginRequiresTOTP && !loginTOTPCode.trim()) {
+      setAuthError('Enter your 6-digit authenticator code.');
+      return;
+    }
     setLoggingIn(true);
     setAuthError(null);
     try {
-      const status = await loginAuth(loginUsername.trim(), loginPassword);
+      const status = await loginAuth(
+        loginUsername.trim(),
+        loginPassword,
+        loginRequiresTOTP ? loginTOTPCode.trim() : undefined,
+      );
       setLoginPassword('');
+      setLoginTOTPCode('');
+      setLoginRequiresTOTP(false);
       setAuthStatus(status);
     } catch (err) {
-      setAuthError(formatError(err));
+      if (
+        err instanceof APIError &&
+        err.data &&
+        typeof err.data === 'object' &&
+        (err.data as { totp_required?: unknown }).totp_required === true
+      ) {
+        setLoginRequiresTOTP(true);
+        setAuthError('Two-factor authentication code required.');
+      } else {
+        setAuthError(formatError(err));
+      }
     } finally {
       setLoggingIn(false);
     }
@@ -627,6 +717,8 @@ export default function App() {
     setNotice(null);
     setActiveTab('feed');
     setLoginPassword('');
+    setLoginTOTPCode('');
+    setLoginRequiresTOTP(false);
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
@@ -1170,10 +1262,41 @@ export default function App() {
               />
             </div>
 
+            {loginRequiresTOTP && (
+              <div className="field">
+                <label htmlFor="login-totp">Authenticator Code (6 digits)</label>
+                <input
+                  id="login-totp"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  autoComplete="one-time-code"
+                  placeholder="123456"
+                  className="mono"
+                  value={loginTOTPCode}
+                  onChange={(evt) => setLoginTOTPCode(evt.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+            )}
+
             <button type="submit" className="btn btn-primary" disabled={loggingIn}>
               {loggingIn ? 'Signing in…' : 'Sign In'}
             </button>
           </form>
+
+          {authStatus.oidc_enabled && (
+            <div className="auth-sso-section">
+              <div className="auth-divider">
+                <span>or</span>
+              </div>
+              <a className="btn auth-sso-link" href="/api/v1/auth/oidc/login">
+                Sign in with SSO
+              </a>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1275,6 +1398,14 @@ export default function App() {
             >
               Adapters &amp; Packs
               <span className="tab-count">{adapters.length + ratingPacks.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`tab-button${activeTab === 'alerts' ? ' active' : ''}`}
+              onClick={() => handleTabChange('alerts')}
+            >
+              Alerts
+              <span className="tab-count">{alertDeliveriesCount}</span>
             </button>
             <button
               type="button"
@@ -2338,6 +2469,16 @@ export default function App() {
             </section>
           </>
         )}
+        {activeTab === 'alerts' && (
+          <AlertsPanel
+            settings={settings}
+            deliveriesRefreshKey={alertsRefreshKey}
+            onSettingsChange={(next) => setSettings(next)}
+            onDeliveriesCountChange={setAlertDeliveriesCount}
+            onUnauthorized={handleUnauthorized}
+          />
+        )}
+
         {activeTab === 'archives' && (
           <ArchivesPanel
             archives={archives}
@@ -2352,6 +2493,10 @@ export default function App() {
             authStatus={authStatus}
             onAuthStatusChange={(next) => setAuthStatus(next)}
             onSessionLoggedOut={handleSessionLoggedOut}
+            health={health}
+            settings={settings}
+            onSettingsUpdated={(next) => setSettings(next)}
+            onAuthChanged={() => void refreshAuthStatusSilently()}
           />
         )}
       </main>

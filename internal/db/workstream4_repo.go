@@ -14,7 +14,7 @@ import (
 // GetUserByID retrieves a user record by primary key.
 func (d *DB) GetUserByID(ctx context.Context, id string) (User, error) {
 	row := d.Read.QueryRowContext(ctx, `
-		SELECT id, username, email, password_hash, role, is_active, created_at, updated_at
+		SELECT id, username, email, password_hash, role, is_active, totp_secret_ref, created_at, updated_at
 		FROM users WHERE id = ?`, id)
 	return scanUser(row)
 }
@@ -22,7 +22,7 @@ func (d *DB) GetUserByID(ctx context.Context, id string) (User, error) {
 // GetUserByUsername retrieves a user record by username (case-insensitive).
 func (d *DB) GetUserByUsername(ctx context.Context, username string) (User, error) {
 	row := d.Read.QueryRowContext(ctx, `
-		SELECT id, username, email, password_hash, role, is_active, created_at, updated_at
+		SELECT id, username, email, password_hash, role, is_active, totp_secret_ref, created_at, updated_at
 		FROM users WHERE username = ?`, username)
 	return scanUser(row)
 }
@@ -44,7 +44,7 @@ func (d *DB) SetUserPasswordHash(ctx context.Context, userID, passwordHash strin
 func scanUser(sc scanner) (User, error) {
 	var u User
 	var active int
-	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &active, &u.CreatedAt, &u.UpdatedAt)
+	err := sc.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &active, &u.TOTPSecretRef, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

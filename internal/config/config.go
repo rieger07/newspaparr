@@ -27,6 +27,16 @@ type Config struct {
 	PollEnabled           bool
 	AdminUsername         string
 	AdminPassword         string
+	MLEndpoint            string
+	MLEmbedModel          string
+	MLChatModel           string
+	MLAPIKey              string
+	OIDCIssuer            string
+	OIDCClientID          string
+	OIDCClientSecret      string
+	OIDCRedirectURL       string
+	ProxyURLs             []string
+	BrowserSidecarURL     string
 }
 
 // Load reads environment variables, applies defaults, and ensures runtime directories exist.
@@ -79,6 +89,16 @@ func Load() (*Config, error) {
 		PollEnabled:           pollEnabled,
 		AdminUsername:         envString("NEWSPAPARR_ADMIN_USERNAME", "admin"),
 		AdminPassword:         os.Getenv("NEWSPAPARR_ADMIN_PASSWORD"),
+		MLEndpoint:            strings.TrimRight(strings.TrimSpace(os.Getenv("NEWSPAPARR_ML_ENDPOINT")), "/"),
+		MLEmbedModel:          envString("NEWSPAPARR_ML_EMBED_MODEL", "nomic-embed-text"),
+		MLChatModel:           strings.TrimSpace(os.Getenv("NEWSPAPARR_ML_CHAT_MODEL")),
+		MLAPIKey:              strings.TrimSpace(os.Getenv("NEWSPAPARR_ML_API_KEY")),
+		OIDCIssuer:            strings.TrimRight(strings.TrimSpace(os.Getenv("NEWSPAPARR_OIDC_ISSUER")), "/"),
+		OIDCClientID:          strings.TrimSpace(os.Getenv("NEWSPAPARR_OIDC_CLIENT_ID")),
+		OIDCClientSecret:      strings.TrimSpace(os.Getenv("NEWSPAPARR_OIDC_CLIENT_SECRET")),
+		OIDCRedirectURL:       strings.TrimSpace(os.Getenv("NEWSPAPARR_OIDC_REDIRECT_URL")),
+		ProxyURLs:             parseCSV(os.Getenv("NEWSPAPARR_PROXY_URLS")),
+		BrowserSidecarURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("NEWSPAPARR_BROWSER_SIDECAR_URL")), "/"),
 	}
 
 	for _, dir := range []string{cfg.ConfigDir, cfg.ArchiveDir, cfg.AdaptersDir, cfg.RatingPacksDir, filepath.Dir(cfg.DBPath)} {
@@ -120,6 +140,21 @@ func ParsePrefixes(raw string) ([]netip.Prefix, error) {
 		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return out, nil
+}
+
+func parseCSV(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if tok := strings.TrimSpace(p); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 func envString(key, fallback string) string {

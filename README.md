@@ -2,7 +2,13 @@
 
 Self-hosted, extensible news aggregation, story clustering, media-bias comparison, and local archival platform modeled after the `*arr` ecosystem.
 
-> **Project Status:** Workstreams 1–4 implemented and tested (Go backend, SQLite WAL+FTS5 layer, hybrid YAML adapters, clean-room starter rating pack, SSRF-guarded RSS/OPML ingestor, Zero-ML clustering with SimHash/MinHash wire suppression and Blindspot analytics, single-user Argon2id auth + API keys + trusted-proxy `Remote-User` middleware, AES-256-GCM credential vault API/UI, on-demand reader-mode with vault cookie support, Markdown + local image + Typst PDF archival, daily retention pruning, and embedded React/Vite dashboard).
+> **Project Status:** Workstreams 1–6 (P0–P2) implemented and tested. Includes the Go backend, SQLite WAL+FTS5 layer, hybrid YAML adapters, clean-room starter rating pack, SSRF-guarded RSS/OPML ingestor, Zero-ML clustering with SimHash/MinHash wire suppression and Blindspot analytics, optional OpenAI-compatible ML sidecar (embeddings cache + opt-in headline synthesis), single-user & multi-user Argon2id auth + API keys + trusted-proxy `Remote-User` + TOTP 2FA + OIDC PKCE SSO, AES-256-GCM vault, on-demand reader-mode with optional browser sidecar, Markdown + local image + Typst PDF archival, configurable retention pruning, proxy rotation pool, event-driven notification pipeline (outbound RSS/`ntfy`/webhook/SMTP/Apprise/Shoutrrr), and embedded React/Vite dashboard.
+
+## Optional Extensions (Environment Variables)
+
+- **ML Sidecar (OpenAI-compatible):** `NEWSPAPARR_ML_ENDPOINT`, `NEWSPAPARR_ML_EMBED_MODEL`, `NEWSPAPARR_ML_CHAT_MODEL`, `NEWSPAPARR_ML_API_KEY`
+- **OIDC SSO (PKCE S256):** `NEWSPAPARR_OIDC_ISSUER`, `NEWSPAPARR_OIDC_CLIENT_ID`, `NEWSPAPARR_OIDC_CLIENT_SECRET`, `NEWSPAPARR_OIDC_REDIRECT_URL`
+- **Resilience:** `NEWSPAPARR_PROXY_URLS` (comma-separated HTTP/HTTPS/SOCKS5 proxies with circuit breakers), `NEWSPAPARR_BROWSER_SIDECAR_URL`
 
 ## Quickstart
 

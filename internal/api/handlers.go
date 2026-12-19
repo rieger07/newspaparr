@@ -53,8 +53,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "ok",
-		"schema_version": st.SchemaVersion,
+		"status":                  "ok",
+		"schema_version":          st.SchemaVersion,
+		"ml_enabled":              s.mlEnabled,
+		"ml_embed_model":          s.mlEmbedModel,
+		"ml_chat_model":           s.mlChatModel,
+		"proxy_count":             s.proxyCount,
+		"browser_sidecar_enabled": s.browserSidecarEnabled,
 		"counts": map[string]int{
 			"sources":      st.Sources,
 			"feeds":        st.Feeds,

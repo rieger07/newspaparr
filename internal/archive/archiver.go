@@ -47,13 +47,14 @@ type ReaderView struct {
 
 // Archiver fetches reader-mode views and saves Markdown/PDF article snapshots to disk.
 type Archiver struct {
-	db          *db.DB
-	vault       *vault.Vault
-	reg         *adapter.Registry
-	httpClient  *http.Client
-	archiveRoot string
-	typstBin    string
-	onEvent     func(string, any)
+	db             *db.DB
+	vault          *vault.Vault
+	reg            *adapter.Registry
+	httpClient     *http.Client
+	browserSidecar *BrowserSidecar
+	archiveRoot    string
+	typstBin       string
+	onEvent        func(string, any)
 }
 
 // NewArchiver constructs an Archiver backed by SQLite, the credential vault,
@@ -85,6 +86,12 @@ func NewArchiver(
 		typstBin:    typstBin,
 		onEvent:     onEvent,
 	}
+}
+
+// SetBrowserSidecar configures an optional headless browser rendering sidecar
+// used when static HTTP extraction yields sparse HTML.
+func (a *Archiver) SetBrowserSidecar(b *BrowserSidecar) {
+	a.browserSidecar = b
 }
 
 // FetchReaderView loads the article, fetches HTML (sending an on-demand vault cookie
@@ -212,6 +219,14 @@ func (a *Archiver) fetchArticleContent(
 	}
 
 	extracted := ExtractFromHTML(string(rawBody), baseURL, sel)
+	if a.browserSidecar != nil && len(strings.TrimSpace(extracted.PlainText)) < 120 {
+		if renderedHTML, renderErr := a.browserSidecar.RenderHTML(ctx, article.CanonicalURL, cookieVal); renderErr == nil {
+			reExtracted := ExtractFromHTML(renderedHTML, baseURL, sel)
+			if strings.TrimSpace(reExtracted.PlainText) != "" {
+				extracted = reExtracted
+			}
+		}
+	}
 	if strings.TrimSpace(extracted.PlainText) == "" {
 		rv.UsedAuthCookie = usedCookie
 		rv.FallbackToRSS = true

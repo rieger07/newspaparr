@@ -213,7 +213,7 @@ func (s *Server) handleDeleteArchive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunRetention(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC().Unix()
-	cutoff := now - int64(s.retentionDays)*86400
+	cutoff := now - s.retentionDays.Load()*86400
 	report, err := s.db.RunRetentionPrune(r.Context(), cutoff, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

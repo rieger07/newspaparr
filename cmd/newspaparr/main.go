@@ -21,6 +21,7 @@ import (
 	"github.com/newspaparr/newspaparr/internal/config"
 	"github.com/newspaparr/newspaparr/internal/db"
 	"github.com/newspaparr/newspaparr/internal/ingest"
+	"github.com/newspaparr/newspaparr/internal/notify"
 	"github.com/newspaparr/newspaparr/internal/vault"
 	"github.com/newspaparr/newspaparr/ratingpacks"
 	"github.com/newspaparr/newspaparr/web"
@@ -124,6 +125,18 @@ func runServe() error {
 	}
 
 	httpClient := ingest.NewSafeHTTPClient(20*time.Second, cfg.AllowPrivateEgress)
+	var proxyCount int
+	if len(cfg.ProxyURLs) > 0 {
+		pool, err := ingest.NewProxyPool(cfg.ProxyURLs)
+		if err != nil {
+			return fmt.Errorf("configure proxy pool: %w", err)
+		}
+		proxyCount = pool.Count()
+		if tr, ok := httpClient.Transport.(*http.Transport); ok {
+			pool.ConfigureTransport(tr)
+		}
+		logger.Info("proxy rotation enabled", "count", proxyCount)
+	}
 	limiter := ingest.NewDomainLimiter()
 	for _, m := range reg.All() {
 		if m.RateLimit.RequestsPerMinute > 0 {
@@ -139,17 +152,71 @@ func runServe() error {
 	fetcher := ingest.NewFetcher(database, httpClient, limiter, "Newspaparr/0.1 (+self-hosted)")
 	broker := api.NewBroker()
 
-	clusterEngine := cluster.NewEngine(database, adminID, cluster.DefaultOptions(), func(eventType string, payload any) {
+	archiver := archive.NewArchiver(database, vlt, reg, httpClient, cfg.ArchiveDir, "typst", func(eventType string, payload any) {
 		broker.Publish(eventType, payload)
 	})
+	if cfg.BrowserSidecarURL != "" {
+		archiver.SetBrowserSidecar(archive.NewBrowserSidecar(cfg.BrowserSidecarURL, httpClient))
+		logger.Info("browser sidecar enabled", "endpoint", cfg.BrowserSidecarURL)
+	}
+
+	notifier := notify.NewEngine(
+		database,
+		vlt,
+		httpClient,
+		nil,
+		func(_ context.Context, userID, articleID, format string) {
+			go func() {
+				archCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+				defer cancel()
+				if _, err := archiver.ArchiveArticle(archCtx, userID, articleID, format); err != nil {
+					logger.Warn("auto-archive failed", "article_id", articleID, "error", err)
+				}
+			}()
+		},
+		func(eventType string, payload any) {
+			broker.Publish(eventType, payload)
+		},
+	)
+
+	clusterEngine := cluster.NewEngine(database, adminID, cluster.DefaultOptions(), func(eventType string, payload any) {
+		broker.Publish(eventType, payload)
+		if eventType == "cluster.updated" {
+			if cl, ok := payload.(db.Cluster); ok && cl.ID != "" {
+				go func(clusterID string) {
+					evalCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					defer cancel()
+					if err := notifier.EvaluateCluster(evalCtx, clusterID); err != nil {
+						logger.Warn("alert evaluation failed", "cluster_id", clusterID, "error", err)
+					}
+				}(cl.ID)
+			}
+		}
+	})
+	if cfg.MLEndpoint != "" {
+		mlClient := cluster.NewMLClient(cluster.MLConfig{
+			Endpoint:   cfg.MLEndpoint,
+			EmbedModel: cfg.MLEmbedModel,
+			ChatModel:  cfg.MLChatModel,
+			APIKey:     cfg.MLAPIKey,
+		}, httpClient)
+		clusterEngine.SetMLClient(mlClient)
+		logger.Info("ML sidecar enabled", "endpoint", cfg.MLEndpoint, "embed_model", cfg.MLEmbedModel, "chat_model", cfg.MLChatModel)
+	}
+	var oidcClient *auth.OIDCClient
+	if cfg.OIDCIssuer != "" && cfg.OIDCClientID != "" {
+		oidcClient = auth.NewOIDCClient(auth.OIDCConfig{
+			Issuer:       cfg.OIDCIssuer,
+			ClientID:     cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret,
+			RedirectURL:  cfg.OIDCRedirectURL,
+		}, httpClient)
+		logger.Info("OIDC SSO enabled", "issuer", cfg.OIDCIssuer)
+	}
 	fetcher.SetOnArticleInserted(func(ctx context.Context, a db.Article) {
 		if _, err := clusterEngine.ClusterArticle(ctx, a); err != nil {
 			logger.Warn("cluster article failed", "article_id", a.ID, "error", err)
 		}
-	})
-
-	archiver := archive.NewArchiver(database, vlt, reg, httpClient, cfg.ArchiveDir, "typst", func(eventType string, payload any) {
-		broker.Publish(eventType, payload)
 	})
 
 	spaFS, err := web.DistFS()
@@ -165,10 +232,17 @@ func runServe() error {
 		Registry:              reg,
 		Fetcher:               fetcher,
 		ClusterEngine:         clusterEngine,
+		Notifier:              notifier,
 		Vault:                 vlt,
 		Archiver:              archiver,
+		OIDCClient:            oidcClient,
 		AuthTrustProxyHeaders: cfg.AuthTrustProxyHeaders,
 		TrustedProxies:        cfg.TrustedProxies,
+		MLEnabled:             cfg.MLEndpoint != "",
+		MLEmbedModel:          cfg.MLEmbedModel,
+		MLChatModel:           cfg.MLChatModel,
+		ProxyCount:            proxyCount,
+		BrowserSidecarEnabled: cfg.BrowserSidecarURL != "",
 		RetentionDays:         cfg.RetentionDays,
 		Broker:                broker,
 		SPAFS:                 spaFS,
@@ -183,6 +257,7 @@ func runServe() error {
 	}
 
 	go runRetentionLoop(ctx, database, cfg.RetentionDays, logger)
+	go notifier.RunDigestLoop(ctx)
 
 	if cfg.PollEnabled {
 		scheduler := ingest.NewScheduler(database, fetcher, 30*time.Second, 4, func(eventType string, payload any) {

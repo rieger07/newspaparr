@@ -16,6 +16,11 @@ export interface HealthResponse {
     clusters: number;
     rating_packs: number;
   };
+  ml_enabled?: boolean;
+  ml_embed_model?: string;
+  ml_chat_model?: string;
+  proxy_count?: number;
+  browser_sidecar_enabled?: boolean;
 }
 
 export interface SourceRecord {
@@ -253,11 +258,29 @@ export interface RecomputeClustersResult {
   recomputed: number;
 }
 
+export interface QuietHoursConfig {
+  tz: string;
+  start: string;
+  end: string;
+}
+
+export interface DigestScheduleConfig {
+  tz: string;
+  morning: string;
+  evening: string;
+  channel_ids: string[];
+  enabled: boolean;
+}
+
 export interface AppSettings {
   blindspot_min_sources: number;
   blindspot_low_pct: number;
   blindspot_high_pct: number;
   min_factuality: number;
+  quiet_hours?: QuietHoursConfig | null;
+  digest_schedule?: DigestScheduleConfig | null;
+  ml_headlines_enabled?: boolean;
+  retention_days?: number;
 }
 
 export type AuthMode = 'none' | 'session' | 'api_key' | 'proxy';
@@ -273,6 +296,43 @@ export interface AuthStatus {
   authenticated: boolean;
   mode: AuthMode;
   user?: AuthUser;
+  oidc_enabled?: boolean;
+  totp_enabled?: boolean;
+}
+
+export interface TOTPEnrollResult {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export interface TOTPStatusResult {
+  totp_enabled: boolean;
+}
+
+export type UserRole = 'admin' | 'user';
+
+export interface UserRecord {
+  id: string;
+  username: string;
+  email?: string | null;
+  role: UserRole;
+  is_active: boolean;
+  totp_enabled: boolean;
+  created_at: number | string;
+  updated_at: number | string;
+}
+
+export interface CreateUserInput {
+  username: string;
+  email?: string;
+  password: string;
+  role: UserRole;
+}
+
+export interface UpdateUserInput {
+  role?: UserRole;
+  is_active?: boolean;
+  password?: string;
 }
 
 export interface AuthMe {
@@ -366,6 +426,117 @@ export interface RetentionRunResult {
   jobs_deleted: number;
 }
 
+export type AlertChannelType =
+  | 'rss'
+  | 'ntfy'
+  | 'webhook'
+  | 'smtp'
+  | 'shoutrrr'
+  | 'apprise';
+
+export interface AlertChannel {
+  id: string;
+  name: string;
+  channel_type: AlertChannelType;
+  config: Record<string, unknown>;
+  secret_ref?: string | null;
+  enabled: boolean;
+  has_rss_token: boolean;
+  created_at: number | string;
+  updated_at: number | string;
+  rss_token?: string;
+  feed_url?: string;
+}
+
+export interface CreateAlertChannelInput {
+  name: string;
+  channel_type: AlertChannelType;
+  config: Record<string, unknown>;
+  secret_ref?: string | null;
+  enabled?: boolean;
+}
+
+export interface UpdateAlertChannelInput {
+  name?: string;
+  config?: Record<string, unknown>;
+  secret_ref?: string | null;
+  enabled?: boolean;
+}
+
+export interface TestAlertChannelResult {
+  status: 'sent' | 'failed';
+  error?: string;
+}
+
+export type AlertMatchMode = 'any' | 'all';
+export type AlertBlindspotSide = '' | 'left' | 'right';
+
+export interface RuleCriteria {
+  keywords: string[];
+  exclude_keywords: string[];
+  match_mode: AlertMatchMode;
+  entities: string[];
+  categories: string[];
+  source_ids: string[];
+  min_sources: number;
+  min_velocity: number;
+  blindspot_only: boolean;
+  blindspot_side: AlertBlindspotSide;
+}
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  criteria: RuleCriteria;
+  channel_ids: string[];
+  auto_archive: boolean;
+  auto_archive_format: ArchiveFormat;
+  cooldown_seconds: number;
+  last_triggered_at?: number | string | null;
+  created_at: number | string;
+  updated_at: number | string;
+}
+
+export interface CreateAlertRuleInput {
+  name: string;
+  enabled?: boolean;
+  criteria: RuleCriteria;
+  channel_ids: string[];
+  auto_archive?: boolean;
+  auto_archive_format?: ArchiveFormat;
+  cooldown_seconds?: number;
+}
+
+export type UpdateAlertRuleInput = Partial<CreateAlertRuleInput>;
+
+export type AlertDeliveryStatus = 'pending' | 'sent' | 'suppressed' | 'failed';
+
+export interface AlertDelivery {
+  id: string;
+  rule_id?: string | null;
+  rule_name?: string | null;
+  channel_id?: string | null;
+  channel_name?: string | null;
+  cluster_id?: string | null;
+  cluster_headline?: string | null;
+  dedupe_key: string;
+  status: AlertDeliveryStatus;
+  error_message?: string | null;
+  sent_at?: number | string | null;
+  created_at: number | string;
+}
+
+export interface SendAlertDigestInput {
+  channel_ids?: string[];
+}
+
+export interface SendAlertDigestResult {
+  sent: number;
+  failed: number;
+  clusters_included: number;
+}
+
 export interface SSEEventPayload {
   event: string;
   data: unknown;
@@ -375,11 +546,13 @@ export type SSEStatus = 'connecting' | 'live' | 'offline';
 
 export class APIError extends Error {
   readonly status: number;
+  readonly data?: unknown;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, data?: unknown) {
     super(message);
     this.name = 'APIError';
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -398,13 +571,15 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let data: unknown;
     const text = await response.text();
     if (text) {
       try {
         const parsed = JSON.parse(text) as { error?: string; message?: string };
-        if (parsed.error) {
+        data = parsed;
+        if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string' && parsed.error) {
           message = parsed.error;
-        } else if (parsed.message) {
+        } else if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string' && parsed.message) {
           message = parsed.message;
         } else {
           message = text;
@@ -413,7 +588,7 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
         message = text;
       }
     }
-    throw new APIError(message, response.status);
+    throw new APIError(message, response.status, data);
   }
 
   if (response.status === 204) {
@@ -650,10 +825,68 @@ export function setupAuth(password: string): Promise<AuthStatus> {
   });
 }
 
-export function loginAuth(username: string, password: string): Promise<AuthStatus> {
+export function loginAuth(
+  username: string,
+  password: string,
+  totpCode?: string,
+): Promise<AuthStatus> {
+  const payload: { username: string; password: string; totp_code?: string } = {
+    username,
+    password,
+  };
+  if (totpCode && totpCode.trim()) {
+    payload.totp_code = totpCode.trim();
+  }
   return requestJSON<AuthStatus>('/api/v1/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function enrollTOTP(): Promise<TOTPEnrollResult> {
+  return requestJSON<TOTPEnrollResult>('/api/v1/auth/2fa/enroll', {
+    method: 'POST',
+  });
+}
+
+export function verifyTOTP(code: string): Promise<TOTPStatusResult> {
+  return requestJSON<TOTPStatusResult>('/api/v1/auth/2fa/verify', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  });
+}
+
+export function disableTOTP(code: string): Promise<TOTPStatusResult> {
+  return requestJSON<TOTPStatusResult>('/api/v1/auth/2fa/disable', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  });
+}
+
+export function listUsers(): Promise<UserRecord[]> {
+  return requestJSON<UserRecord[]>('/api/v1/users');
+}
+
+export function createUser(payload: CreateUserInput): Promise<UserRecord> {
+  return requestJSON<UserRecord>('/api/v1/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateUser(
+  id: string,
+  payload: UpdateUserInput,
+): Promise<UserRecord> {
+  return requestJSON<UserRecord>(`/api/v1/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteUser(id: string): Promise<void> {
+  return requestJSON<void>(`/api/v1/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -771,6 +1004,100 @@ export function deleteArchive(id: string): Promise<void> {
 export function runRetentionPrune(): Promise<RetentionRunResult> {
   return requestJSON<RetentionRunResult>('/api/v1/retention/run', {
     method: 'POST',
+  });
+}
+
+// Alerts & Notifications
+
+export function listAlertChannels(): Promise<AlertChannel[]> {
+  return requestJSON<AlertChannel[]>('/api/v1/alerts/channels');
+}
+
+export function createAlertChannel(
+  payload: CreateAlertChannelInput,
+): Promise<AlertChannel> {
+  return requestJSON<AlertChannel>('/api/v1/alerts/channels', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAlertChannel(
+  id: string,
+  payload: UpdateAlertChannelInput,
+): Promise<AlertChannel> {
+  return requestJSON<AlertChannel>(
+    `/api/v1/alerts/channels/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAlertChannel(id: string): Promise<void> {
+  return requestJSON<void>(
+    `/api/v1/alerts/channels/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function testAlertChannel(id: string): Promise<TestAlertChannelResult> {
+  return requestJSON<TestAlertChannelResult>(
+    `/api/v1/alerts/channels/${encodeURIComponent(id)}/test`,
+    {
+      method: 'POST',
+    },
+  );
+}
+
+export function listAlertRules(): Promise<AlertRule[]> {
+  return requestJSON<AlertRule[]>('/api/v1/alerts/rules');
+}
+
+export function createAlertRule(
+  payload: CreateAlertRuleInput,
+): Promise<AlertRule> {
+  return requestJSON<AlertRule>('/api/v1/alerts/rules', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAlertRule(
+  id: string,
+  payload: UpdateAlertRuleInput,
+): Promise<AlertRule> {
+  return requestJSON<AlertRule>(
+    `/api/v1/alerts/rules/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAlertRule(id: string): Promise<void> {
+  return requestJSON<void>(`/api/v1/alerts/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function listAlertDeliveries(limit = 50): Promise<AlertDelivery[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return requestJSON<AlertDelivery[]>(
+    `/api/v1/alerts/deliveries?${params.toString()}`,
+  );
+}
+
+export function sendAlertDigest(
+  payload: SendAlertDigestInput = {},
+): Promise<SendAlertDigestResult> {
+  return requestJSON<SendAlertDigestResult>('/api/v1/alerts/digest/send', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

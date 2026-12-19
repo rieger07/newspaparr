@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +30,15 @@ type Engine struct {
 	db          *db.DB
 	adminUserID string
 	opts        Options
+	mlClient    *MLClient
 	onEvent     func(eventType string, payload any)
+}
+
+// SetMLClient attaches or clears the optional OpenAI-compatible ML sidecar client.
+func (e *Engine) SetMLClient(c *MLClient) {
+	e.mu.Lock()
+	e.mlClient = c
+	e.mu.Unlock()
 }
 
 // NewEngine constructs a clustering engine backed by database.
@@ -101,6 +110,14 @@ func (e *Engine) ClusterArticle(ctx context.Context, article db.Article) (db.Clu
 	}
 	inRating := ratingFor(ratings, article)
 
+	// Compute or load optional semantic embedding for caching and matching.
+	var inEmbedding []float32
+	embedModel := ""
+	if e.mlClient != nil && e.mlClient.EmbedModel() != "" {
+		embedModel = e.mlClient.EmbedModel()
+		inEmbedding = e.getOrComputeEmbeddingLocked(ctx, article, lead, embedModel)
+	}
+
 	// Deduplicate candidate pool across FTS hits and window fallback for wire reprint checks.
 	allByID := make(map[string]db.Article, len(ftsCands)+len(winArts))
 	orderedCands := make([]db.Article, 0, len(ftsCands)+len(winArts))
@@ -165,6 +182,14 @@ func (e *Engine) ClusterArticle(ctx context.Context, article db.Article) (db.Clu
 		bestClusterID, bestScore := e.scoreFTSCandidates(article.PublishedAt, inTokens, entities, inSlug, ftsCands)
 		if bestClusterID != "" && bestScore >= e.opts.JoinThreshold {
 			targetClusterID = bestClusterID
+		} else {
+			bestScore = 0
+		}
+		if len(inEmbedding) > 0 && embedModel != "" {
+			semClusterID, semScore := e.scoreSemanticCandidatesLocked(ctx, article, inEmbedding, embedModel, minPub, maxPub, allByID)
+			if semClusterID != "" && semScore >= semanticJoinThreshold && (targetClusterID == "" || semScore > bestScore) {
+				targetClusterID = semClusterID
+			}
 		}
 	}
 
@@ -503,6 +528,71 @@ func (e *Engine) scoreFTSCandidates(inPub int64, inTokens, inEntities, inSlug []
 	return bestClusterID, bestScore
 }
 
+func (e *Engine) getOrComputeEmbeddingLocked(ctx context.Context, article db.Article, lead, modelID string) []float32 {
+	if article.ContentSHA256 != "" {
+		if vec, ok, err := e.db.GetEmbedding(ctx, article.ContentSHA256, modelID); err == nil && ok && len(vec) > 0 {
+			return vec
+		}
+	}
+	vec, err := e.mlClient.Embed(ctx, article.Headline+"\n"+lead)
+	if err != nil || len(vec) == 0 {
+		return nil
+	}
+	if article.ContentSHA256 != "" {
+		_ = e.db.UpsertEmbedding(ctx, article.ContentSHA256, modelID, vec)
+	}
+	return vec
+}
+
+func (e *Engine) scoreSemanticCandidatesLocked(
+	ctx context.Context,
+	article db.Article,
+	inVec []float32,
+	modelID string,
+	minPub, maxPub int64,
+	allByID map[string]db.Article,
+) (string, float64) {
+	winEmbs, err := e.db.ListWindowEmbeddings(ctx, modelID, minPub, maxPub)
+	if err != nil || len(winEmbs) == 0 {
+		return "", 0
+	}
+
+	bestByCluster := make(map[string]float64)
+	for candID, candVec := range winEmbs {
+		if candID == article.ID {
+			continue
+		}
+		cand, ok := allByID[candID]
+		if !ok {
+			fetched, fetchErr := e.db.GetArticle(ctx, candID)
+			if fetchErr != nil {
+				continue
+			}
+			cand = fetched
+		}
+		if cand.ClusterID == nil {
+			continue
+		}
+		dtHours := math.Abs(float64(article.PublishedAt-cand.PublishedAt)) / 3600.0
+		decay := 0.5 + 0.5*math.Exp(-dtHours/36.0)
+		score := CosineSimilarity(inVec, candVec) * decay
+		cid := *cand.ClusterID
+		if score > bestByCluster[cid] {
+			bestByCluster[cid] = score
+		}
+	}
+
+	var bestClusterID string
+	var bestScore float64
+	for cid, score := range bestByCluster {
+		if score > bestScore || (score == bestScore && (bestClusterID == "" || cid < bestClusterID)) {
+			bestClusterID = cid
+			bestScore = score
+		}
+	}
+	return bestClusterID, bestScore
+}
+
 func (e *Engine) reparentClusterReprintsLocked(
 	ctx context.Context,
 	clusterID string,
@@ -572,6 +662,7 @@ func (e *Engine) recomputeClusterLocked(ctx context.Context, clusterID string, r
 	}
 
 	thresholds := BlindspotThresholds{MinSources: defaultMinBlindspotSrc, LowPct: 0.20, HighPct: 0.33}
+	var mlHeadlinesEnabled bool
 	if strings.TrimSpace(e.adminUserID) != "" {
 		if prefs, prefErr := e.db.GetUserPreferences(ctx, e.adminUserID); prefErr == nil {
 			thresholds = BlindspotThresholds{
@@ -579,6 +670,7 @@ func (e *Engine) recomputeClusterLocked(ctx context.Context, clusterID string, r
 				LowPct:     prefs.BlindspotLowPct,
 				HighPct:    prefs.BlindspotHighPct,
 			}
+			mlHeadlinesEnabled = prefs.MLHeadlinesEnabled
 		} else {
 			return db.Cluster{}, prefErr
 		}
@@ -627,6 +719,14 @@ func (e *Engine) recomputeClusterLocked(ctx context.Context, clusterID string, r
 		updated.Headline = existing.Headline
 		updated.HeadlineOrigin = existing.HeadlineOrigin
 		updated.HeadlineArticleID = existing.HeadlineArticleID
+	} else if e.mlClient != nil && e.mlClient.ChatModel() != "" && mlHeadlinesEnabled && analytics.CountedSourceCount >= 2 {
+		headlines := collectDistinctNonReprintHeadlines(arts, maxSynthesisHeadlines)
+		if len(headlines) > 0 {
+			if synth, synthErr := e.mlClient.SynthesizeNeutralHeadline(ctx, headlines); synthErr == nil && synth != "" {
+				updated.Headline = synth
+				updated.HeadlineOrigin = "ml_synthesized"
+			}
+		}
 	}
 	if updated.Headline == "" {
 		updated.Headline = existing.Headline

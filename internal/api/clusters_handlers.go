@@ -12,6 +12,7 @@ import (
 
 	"github.com/newspaparr/newspaparr/internal/adapter"
 	"github.com/newspaparr/newspaparr/internal/db"
+	"github.com/newspaparr/newspaparr/internal/notify"
 )
 
 type spectrumPct struct {
@@ -87,10 +88,14 @@ type clusterDetailResponse struct {
 }
 
 type settingsResponse struct {
-	BlindspotMinSources int     `json:"blindspot_min_sources"`
-	BlindspotLowPct     float64 `json:"blindspot_low_pct"`
-	BlindspotHighPct    float64 `json:"blindspot_high_pct"`
-	MinFactuality       float64 `json:"min_factuality"`
+	BlindspotMinSources int                    `json:"blindspot_min_sources"`
+	BlindspotLowPct     float64                `json:"blindspot_low_pct"`
+	BlindspotHighPct    float64                `json:"blindspot_high_pct"`
+	MinFactuality       float64                `json:"min_factuality"`
+	MLHeadlinesEnabled  bool                   `json:"ml_headlines_enabled"`
+	RetentionDays       int                    `json:"retention_days"`
+	QuietHours          *notify.QuietHours     `json:"quiet_hours"`
+	DigestSchedule      *notify.DigestSchedule `json:"digest_schedule"`
 }
 
 func toClusterSummary(c db.Cluster, topSources []string) clusterSummaryResponse {
@@ -416,32 +421,55 @@ func (s *Server) handleRecomputeClusters(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) buildSettingsResponse(p db.UserPreferences) settingsResponse {
+	resp := settingsResponse{
+		BlindspotMinSources: p.BlindspotMinSources,
+		BlindspotLowPct:     p.BlindspotLowPct,
+		BlindspotHighPct:    p.BlindspotHighPct,
+		MinFactuality:       p.MinFactuality,
+		MLHeadlinesEnabled:  p.MLHeadlinesEnabled,
+		RetentionDays:       int(s.retentionDays.Load()),
+	}
+	if p.QuietHoursJSON != nil && strings.TrimSpace(*p.QuietHoursJSON) != "" {
+		var qh notify.QuietHours
+		if json.Unmarshal([]byte(*p.QuietHoursJSON), &qh) == nil {
+			resp.QuietHours = &qh
+		}
+	}
+	if p.DigestScheduleJSON != nil && strings.TrimSpace(*p.DigestScheduleJSON) != "" {
+		var ds notify.DigestSchedule
+		if json.Unmarshal([]byte(*p.DigestScheduleJSON), &ds) == nil {
+			resp.DigestSchedule = &ds
+		}
+	}
+	return resp
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	prefs, err := s.db.GetUserPreferences(r.Context(), s.adminUserID)
+	prefs, err := s.db.GetUserPreferences(r.Context(), s.currentUserID(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsResponse{
-		BlindspotMinSources: prefs.BlindspotMinSources,
-		BlindspotLowPct:     prefs.BlindspotLowPct,
-		BlindspotHighPct:    prefs.BlindspotHighPct,
-		MinFactuality:       prefs.MinFactuality,
-	})
+	writeJSON(w, http.StatusOK, s.buildSettingsResponse(prefs))
 }
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	prefs, err := s.db.GetUserPreferences(ctx, s.adminUserID)
+	prefs, err := s.db.GetUserPreferences(ctx, s.currentUserID(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	var body struct {
-		BlindspotMinSources *int     `json:"blindspot_min_sources"`
-		BlindspotLowPct     *float64 `json:"blindspot_low_pct"`
-		BlindspotHighPct    *float64 `json:"blindspot_high_pct"`
-		MinFactuality       *float64 `json:"min_factuality"`
+		BlindspotMinSources *int            `json:"blindspot_min_sources"`
+		BlindspotLowPct     *float64        `json:"blindspot_low_pct"`
+		BlindspotHighPct    *float64        `json:"blindspot_high_pct"`
+		MinFactuality       *float64        `json:"min_factuality"`
+		MLHeadlinesEnabled  *bool           `json:"ml_headlines_enabled"`
+		RetentionDays       *int            `json:"retention_days"`
+		QuietHours          json.RawMessage `json:"quiet_hours"`
+		DigestSchedule      json.RawMessage `json:"digest_schedule"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -479,6 +507,46 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs.MinFactuality = *body.MinFactuality
 	}
+	if body.MLHeadlinesEnabled != nil {
+		prefs.MLHeadlinesEnabled = *body.MLHeadlinesEnabled
+	}
+	if body.RetentionDays != nil {
+		if *body.RetentionDays < 1 {
+			writeError(w, http.StatusBadRequest, "retention_days must be >= 1")
+			return
+		}
+		s.retentionDays.Store(int64(*body.RetentionDays))
+	}
+	if len(body.QuietHours) > 0 {
+		trimmed := strings.TrimSpace(string(body.QuietHours))
+		if trimmed == "null" {
+			prefs.QuietHoursJSON = nil
+		} else {
+			var qh notify.QuietHours
+			if err := json.Unmarshal(body.QuietHours, &qh); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid quiet_hours object")
+				return
+			}
+			b, _ := json.Marshal(qh)
+			sVal := string(b)
+			prefs.QuietHoursJSON = &sVal
+		}
+	}
+	if len(body.DigestSchedule) > 0 {
+		trimmed := strings.TrimSpace(string(body.DigestSchedule))
+		if trimmed == "null" {
+			prefs.DigestScheduleJSON = nil
+		} else {
+			var ds notify.DigestSchedule
+			if err := json.Unmarshal(body.DigestSchedule, &ds); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid digest_schedule object")
+				return
+			}
+			b, _ := json.Marshal(ds)
+			sVal := string(b)
+			prefs.DigestScheduleJSON = &sVal
+		}
+	}
 
 	updated, err := s.db.UpdateUserPreferences(ctx, prefs)
 	if err != nil {
@@ -488,12 +556,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	if s.clusterEngine != nil {
 		_, _ = s.clusterEngine.RecomputeAllClusters(ctx)
 	}
-	writeJSON(w, http.StatusOK, settingsResponse{
-		BlindspotMinSources: updated.BlindspotMinSources,
-		BlindspotLowPct:     updated.BlindspotLowPct,
-		BlindspotHighPct:    updated.BlindspotHighPct,
-		MinFactuality:       updated.MinFactuality,
-	})
+	writeJSON(w, http.StatusOK, s.buildSettingsResponse(updated))
 }
 
 func (s *Server) resolveRatingsMap(ctx context.Context) (map[string]adapter.ResolvedRating, error) {

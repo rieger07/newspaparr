@@ -2,14 +2,15 @@ package db
 
 // User represents a row in the users table.
 type User struct {
-	ID           string
-	Username     string
-	Email        *string
-	PasswordHash *string
-	Role         string
-	IsActive     bool
-	CreatedAt    int64
-	UpdatedAt    int64
+	ID            string
+	Username      string
+	Email         *string
+	PasswordHash  *string
+	Role          string
+	IsActive      bool
+	TOTPSecretRef *string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 // Source represents a news publisher outlet.
@@ -163,14 +164,64 @@ type ClusterFilter struct {
 	Offset        int
 }
 
-// UserPreferences holds user-scoped Blindspot and filtering thresholds.
+// UserPreferences holds user-scoped Blindspot, filtering, quiet-hours, and digest settings.
 type UserPreferences struct {
 	UserID              string  `json:"user_id"`
 	BlindspotMinSources int     `json:"blindspot_min_sources"`
 	BlindspotLowPct     float64 `json:"blindspot_low_pct"`
 	BlindspotHighPct    float64 `json:"blindspot_high_pct"`
 	MinFactuality       float64 `json:"min_factuality"`
+	QuietHoursJSON      *string `json:"quiet_hours_json,omitempty"`
+	DigestScheduleJSON  *string `json:"digest_schedule_json,omitempty"`
+	MLHeadlinesEnabled  bool    `json:"ml_headlines_enabled"`
 	UpdatedAt           int64   `json:"updated_at"`
+}
+
+// NotificationChannel represents a user-configured alert delivery target.
+type NotificationChannel struct {
+	ID           string  `json:"id"`
+	UserID       string  `json:"user_id"`
+	Name         string  `json:"name"`
+	ChannelType  string  `json:"channel_type"`
+	ConfigJSON   string  `json:"config_json"`
+	SecretRef    *string `json:"secret_ref,omitempty"`
+	RSSTokenHash *string `json:"-"`
+	Enabled      bool    `json:"enabled"`
+	CreatedAt    int64   `json:"created_at"`
+	UpdatedAt    int64   `json:"updated_at"`
+}
+
+// AlertRule defines criteria and targets for triggering cluster alerts.
+type AlertRule struct {
+	ID                string `json:"id"`
+	UserID            string `json:"user_id"`
+	Name              string `json:"name"`
+	Enabled           bool   `json:"enabled"`
+	CriteriaJSON      string `json:"criteria_json"`
+	ChannelIDsJSON    string `json:"channel_ids_json"`
+	AutoArchive       bool   `json:"auto_archive"`
+	AutoArchiveFormat string `json:"auto_archive_format"`
+	CooldownSeconds   int    `json:"cooldown_seconds"`
+	LastTriggeredAt   *int64 `json:"last_triggered_at,omitempty"`
+	CreatedAt         int64  `json:"created_at"`
+	UpdatedAt         int64  `json:"updated_at"`
+}
+
+// AlertDelivery records an alert dispatch attempt or suppression result.
+type AlertDelivery struct {
+	ID              string  `json:"id"`
+	UserID          string  `json:"user_id"`
+	RuleID          *string `json:"rule_id,omitempty"`
+	RuleName        *string `json:"rule_name,omitempty"`
+	ChannelID       *string `json:"channel_id,omitempty"`
+	ChannelName     *string `json:"channel_name,omitempty"`
+	ClusterID       *string `json:"cluster_id,omitempty"`
+	ClusterHeadline *string `json:"cluster_headline,omitempty"`
+	DedupeKey       string  `json:"dedupe_key"`
+	Status          string  `json:"status"`
+	ErrorMessage    *string `json:"error_message,omitempty"`
+	SentAt          *int64  `json:"sent_at,omitempty"`
+	CreatedAt       int64   `json:"created_at"`
 }
 
 // FTSCandidate pairs an article with its raw SQLite FTS5 BM25 score (more negative = better match).

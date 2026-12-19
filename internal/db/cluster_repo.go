@@ -20,10 +20,14 @@ const articleSelectCols = `
 // GetUserPreferences returns persisted thresholds for userID, falling back to defaults if missing.
 func (d *DB) GetUserPreferences(ctx context.Context, userID string) (UserPreferences, error) {
 	var p UserPreferences
+	var mlHeadlines int
 	err := d.Read.QueryRowContext(ctx, `
-		SELECT user_id, blindspot_min_sources, blindspot_low_pct, blindspot_high_pct, min_factuality, updated_at
+		SELECT user_id, blindspot_min_sources, blindspot_low_pct, blindspot_high_pct, min_factuality,
+		       quiet_hours_json, digest_schedule_json, ml_headlines_enabled, updated_at
 		FROM user_preferences WHERE user_id = ?`, userID).
-		Scan(&p.UserID, &p.BlindspotMinSources, &p.BlindspotLowPct, &p.BlindspotHighPct, &p.MinFactuality, &p.UpdatedAt)
+		Scan(&p.UserID, &p.BlindspotMinSources, &p.BlindspotLowPct, &p.BlindspotHighPct, &p.MinFactuality,
+			&p.QuietHoursJSON, &p.DigestScheduleJSON, &mlHeadlines, &p.UpdatedAt)
+	p.MLHeadlinesEnabled = mlHeadlines == 1
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserPreferences{
 			UserID:              userID,
@@ -36,21 +40,26 @@ func (d *DB) GetUserPreferences(ctx context.Context, userID string) (UserPrefere
 	return p, err
 }
 
-// UpdateUserPreferences saves user-scoped Blindspot and factuality preferences.
+// UpdateUserPreferences saves user-scoped Blindspot, factuality, quiet-hours, digest, and ML preferences.
 func (d *DB) UpdateUserPreferences(ctx context.Context, p UserPreferences) (UserPreferences, error) {
 	now := time.Now().UTC().Unix()
 	p.UpdatedAt = now
 	_, err := d.Write.ExecContext(ctx, `
 		INSERT INTO user_preferences (
-			user_id, blindspot_min_sources, blindspot_low_pct, blindspot_high_pct, min_factuality, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?)
+			user_id, blindspot_min_sources, blindspot_low_pct, blindspot_high_pct, min_factuality,
+			quiet_hours_json, digest_schedule_json, ml_headlines_enabled, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET
 			blindspot_min_sources = excluded.blindspot_min_sources,
 			blindspot_low_pct = excluded.blindspot_low_pct,
 			blindspot_high_pct = excluded.blindspot_high_pct,
 			min_factuality = excluded.min_factuality,
+			quiet_hours_json = excluded.quiet_hours_json,
+			digest_schedule_json = excluded.digest_schedule_json,
+			ml_headlines_enabled = excluded.ml_headlines_enabled,
 			updated_at = excluded.updated_at`,
-		p.UserID, p.BlindspotMinSources, p.BlindspotLowPct, p.BlindspotHighPct, p.MinFactuality, p.UpdatedAt,
+		p.UserID, p.BlindspotMinSources, p.BlindspotLowPct, p.BlindspotHighPct, p.MinFactuality,
+		p.QuietHoursJSON, p.DigestScheduleJSON, boolToInt(p.MLHeadlinesEnabled), p.UpdatedAt,
 	)
 	if err != nil {
 		return UserPreferences{}, err

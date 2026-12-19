@@ -41,6 +41,8 @@ type authStatusDTO struct {
 	AuthRequired  bool         `json:"auth_required"`
 	Authenticated bool         `json:"authenticated"`
 	Mode          string       `json:"mode"`
+	OIDCEnabled   bool         `json:"oidc_enabled"`
+	TOTPEnabled   bool         `json:"totp_enabled"`
 	User          *authUserDTO `json:"user,omitempty"`
 }
 
@@ -53,7 +55,8 @@ func (s *Server) currentUserID(r *http.Request) string {
 
 func isPublicAPIPath(path string) bool {
 	switch path {
-	case "/api/v1/health", "/api/v1/auth/status", "/api/v1/auth/login", "/api/v1/auth/setup":
+	case "/api/v1/health", "/api/v1/auth/status", "/api/v1/auth/login", "/api/v1/auth/setup",
+		"/api/v1/auth/oidc/login", "/api/v1/auth/oidc/callback":
 		return true
 	default:
 		return false
@@ -159,9 +162,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		AuthRequired:  authReq,
 		Authenticated: ok,
 		Mode:          "none",
+		OIDCEnabled:   s.oidcClient != nil,
 	}
 	if ok {
 		resp.Mode = principal.Mode
+		resp.TOTPEnabled = principal.User.TOTPSecretRef != nil && *principal.User.TOTPSecretRef != ""
 		resp.User = &authUserDTO{
 			ID:       principal.User.ID,
 			Username: principal.User.Username,
@@ -225,6 +230,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -240,6 +246,26 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+
+	totpEnabled := u.TOTPSecretRef != nil && *u.TOTPSecretRef != ""
+	if totpEnabled {
+		if strings.TrimSpace(body.TOTPCode) == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":         "totp_required",
+				"totp_required": true,
+			})
+			return
+		}
+		secret, err := s.loadTOTPSecret(r.Context(), u.ID, *u.TOTPSecretRef)
+		if err != nil || !auth.VerifyTOTPCode(secret, body.TOTPCode, time.Now().UTC()) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":         "invalid TOTP code",
+				"totp_required": true,
+			})
+			return
+		}
+	}
+
 	if err := s.issueSessionCookie(w, r, u.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -249,6 +275,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		AuthRequired:  true,
 		Authenticated: true,
 		Mode:          "session",
+		OIDCEnabled:   s.oidcClient != nil,
+		TOTPEnabled:   totpEnabled,
 		User: &authUserDTO{
 			ID:       u.ID,
 			Username: u.Username,

@@ -89,3 +89,36 @@ func TestLoadRejectsInvalidRetention(t *testing.T) {
 		t.Fatal("expected error for retention days 0")
 	}
 }
+
+func TestLoadWorkstream6OptionalEnv(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("NEWSPAPARR_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+	t.Setenv("NEWSPAPARR_ARCHIVE_DIR", filepath.Join(tmp, "arc"))
+	t.Setenv("NEWSPAPARR_ML_ENDPOINT", "http://127.0.0.1:11434/v1/")
+	t.Setenv("NEWSPAPARR_ML_EMBED_MODEL", "bge-small")
+	t.Setenv("NEWSPAPARR_ML_CHAT_MODEL", "llama3.2")
+	t.Setenv("NEWSPAPARR_ML_API_KEY", "sk-local")
+	t.Setenv("NEWSPAPARR_OIDC_ISSUER", "https://sso.example.org/")
+	t.Setenv("NEWSPAPARR_OIDC_CLIENT_ID", "newspaparr")
+	t.Setenv("NEWSPAPARR_OIDC_CLIENT_SECRET", "oidc-secret")
+	t.Setenv("NEWSPAPARR_OIDC_REDIRECT_URL", "http://localhost:8080/api/v1/auth/oidc/callback")
+	t.Setenv("NEWSPAPARR_PROXY_URLS", "http://proxy1:8080, http://proxy2:8080")
+	t.Setenv("NEWSPAPARR_BROWSER_SIDECAR_URL", "http://browser:3000/")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.MLEndpoint != "http://127.0.0.1:11434/v1" || cfg.MLEmbedModel != "bge-small" || cfg.MLChatModel != "llama3.2" || cfg.MLAPIKey != "sk-local" {
+		t.Fatalf("unexpected ML config: %+v", cfg)
+	}
+	if cfg.OIDCIssuer != "https://sso.example.org" || cfg.OIDCClientID != "newspaparr" {
+		t.Fatalf("unexpected OIDC config: %+v", cfg)
+	}
+	if len(cfg.ProxyURLs) != 2 || cfg.ProxyURLs[0] != "http://proxy1:8080" || cfg.ProxyURLs[1] != "http://proxy2:8080" {
+		t.Fatalf("unexpected ProxyURLs: %+v", cfg.ProxyURLs)
+	}
+	if cfg.BrowserSidecarURL != "http://browser:3000" {
+		t.Fatalf("unexpected BrowserSidecarURL: %q", cfg.BrowserSidecarURL)
+	}
+}
