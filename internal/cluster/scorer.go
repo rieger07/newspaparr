@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	weightEntity = 0.38
-	weightToken  = 0.27
-	weightBM25   = 0.20
+	weightEntity = 0.42
+	weightToken  = 0.33
+	weightBM25   = 0.10
 	weightSlug   = 0.15
 
 	defaultFactualityScore = 0.5
@@ -97,7 +97,12 @@ func ScoreCandidate(
 	if window > 0 && float64(dt) > window.Seconds() {
 		return 0.0
 	}
-	if overlapCount(inEntities, candEntities) < 1 && overlapCount(inTokens, candTokens) < 2 {
+	tokOverlap := overlapCount(inTokens, candTokens)
+	entOverlap := overlapCount(inEntities, candEntities)
+	if tokOverlap < 2 {
+		return 0.0
+	}
+	if tokOverlap == 2 && entOverlap == 0 {
 		return 0.0
 	}
 
@@ -113,7 +118,8 @@ func ScoreCandidate(
 	}
 	if bm25Norm > 0 {
 		clamped := math.Min(1.0, bm25Norm)
-		score += weightBM25 * clamped
+		bm25Support := math.Min(1.0, float64(tokOverlap)/4.0)
+		score += weightBM25 * clamped * bm25Support
 		weightSum += weightBM25
 	}
 	if len(inSlug) > 0 && len(candSlug) > 0 {

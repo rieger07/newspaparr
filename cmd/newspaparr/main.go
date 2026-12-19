@@ -156,7 +156,7 @@ func runServe() error {
 		broker.Publish(eventType, payload)
 	})
 	if cfg.BrowserSidecarURL != "" {
-		archiver.SetBrowserSidecar(archive.NewBrowserSidecar(cfg.BrowserSidecarURL, httpClient))
+		archiver.SetBrowserSidecar(archive.NewBrowserSidecar(cfg.BrowserSidecarURL, nil))
 		logger.Info("browser sidecar enabled", "endpoint", cfg.BrowserSidecarURL)
 	}
 

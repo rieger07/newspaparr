@@ -549,3 +549,87 @@ func TestMergeSplitAndConcurrentClusterArticle(t *testing.T) {
 		t.Fatalf("RecomputeAllClusters = %d, err=%v", recomputed, err)
 	}
 }
+
+func TestStripPublisherSuffixAndUKNonMerging(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Fuel sales and Grand Theft Auto drive up UK retail sales - Reuters", "Fuel sales and Grand Theft Auto drive up UK retail sales"},
+		{"Burnham denies rift with King Charles III over plan to replace House of Lords - AP News", "Burnham denies rift with King Charles III over plan to replace House of Lords"},
+		{"Senate passes bipartisan infrastructure package | The New York Times", "Senate passes bipartisan infrastructure package"},
+		{"US-China trade talks resumed in Geneva", "US-China trade talks resumed in Geneva"},
+	}
+	for _, tc := range cases {
+		if got := StripPublisherSuffix(tc.in); got != tc.want {
+			t.Errorf("StripPublisherSuffix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	ctx := context.Background()
+	d, adminID := openClusterTestDB(t)
+	eng := NewEngine(d, adminID, DefaultOptions(), nil)
+
+	_, _ = d.UpsertSource(ctx, db.Source{ID: "reuters.com", DisplayName: "Reuters", Domain: "reuters.com", DefaultLean: "center", IsWireService: true})
+	_, _ = d.UpsertSource(ctx, db.Source{ID: "apnews.com", DisplayName: "Associated Press", Domain: "apnews.com", DefaultLean: "center", IsWireService: true})
+
+	now := time.Now().UTC().Unix()
+	stories := []db.Article{
+		{
+			ID:            "uk-retail",
+			SourceID:      "reuters.com",
+			CanonicalURL:  "https://reuters.com/uk-retail",
+			Headline:      "Fuel sales and Grand Theft Auto drive up UK retail sales - Reuters",
+			LeadText:      "Fuel sales and Grand Theft Auto drive up UK retail sales - Reuters",
+			ContentSHA256: "uk-retail",
+			PublishedAt:   now - 4000,
+		},
+		{
+			ID:            "uk-deals",
+			SourceID:      "reuters.com",
+			CanonicalURL:  "https://reuters.com/uk-deals",
+			Headline:      "UK dealmaking at highest since 2021 on multibillion-dollar foreign takeovers - Reuters",
+			LeadText:      "UK dealmaking at highest since 2021 on multibillion-dollar foreign takeovers - Reuters",
+			ContentSHA256: "uk-deals",
+			PublishedAt:   now - 3000,
+		},
+		{
+			ID:            "uk-meta",
+			SourceID:      "reuters.com",
+			CanonicalURL:  "https://reuters.com/uk-meta",
+			Headline:      "Facebook-owner Meta's legal challenge against UK media regulator fails - Reuters",
+			LeadText:      "Facebook-owner Meta's legal challenge against UK media regulator fails - Reuters",
+			ContentSHA256: "uk-meta",
+			PublishedAt:   now - 2000,
+		},
+		{
+			ID:            "uk-lords-rift",
+			SourceID:      "apnews.com",
+			CanonicalURL:  "https://apnews.com/uk-lords-rift",
+			Headline:      "Burnham denies rift with King Charles III over plan to replace House of Lords - AP News",
+			LeadText:      "Burnham denies rift with King Charles III over plan to replace House of Lords - AP News",
+			ContentSHA256: "uk-lords-rift",
+			PublishedAt:   now - 1000,
+		},
+	}
+
+	clusterIDs := make(map[string]string, len(stories))
+	for _, a := range stories {
+		if _, err := d.InsertArticleIfNew(ctx, a); err != nil {
+			t.Fatalf("InsertArticleIfNew %s: %v", a.ID, err)
+		}
+		c, err := eng.ClusterArticle(ctx, a)
+		if err != nil {
+			t.Fatalf("ClusterArticle %s: %v", a.ID, err)
+		}
+		clusterIDs[a.ID] = c.ID
+	}
+
+	seen := make(map[string]string)
+	for id, cid := range clusterIDs {
+		if prev, dup := seen[cid]; dup {
+			t.Fatalf("unrelated UK stories %s and %s merged into cluster %s", prev, id, cid)
+		}
+		seen[cid] = id
+	}
+}

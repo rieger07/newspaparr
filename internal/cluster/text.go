@@ -96,6 +96,40 @@ var knownAbbreviations = map[string]struct{}{
 	"oct": {}, "nov": {}, "dec": {},
 }
 
+// StripPublisherSuffix removes trailing aggregator attribution such as " - Reuters",
+// " - AP News", or " | The New York Times" from headlines.
+func StripPublisherSuffix(headline string) string {
+	s := strings.TrimSpace(headline)
+	if s == "" {
+		return ""
+	}
+	bestIdx := -1
+	bestSepLen := 0
+	for _, sep := range []string{" - ", " | ", " — ", " – "} {
+		if idx := strings.LastIndex(s, sep); idx > bestIdx {
+			bestIdx = idx
+			bestSepLen = len(sep)
+		}
+	}
+	if bestIdx <= 0 {
+		return s
+	}
+	prefix := strings.TrimSpace(s[:bestIdx])
+	suffix := strings.TrimSpace(s[bestIdx+bestSepLen:])
+	if len([]rune(prefix)) < 15 {
+		return s
+	}
+	suffixRunes := len([]rune(suffix))
+	wordCount := len(strings.Fields(suffix))
+	if suffixRunes == 0 || suffixRunes > 40 || wordCount < 1 || wordCount > 5 {
+		return s
+	}
+	if strings.ContainsAny(suffix, "?!") || strings.HasSuffix(suffix, ".") {
+		return s
+	}
+	return prefix
+}
+
 // StripWireDateline removes leading wire-service dateline prefixes such as
 // "WASHINGTON (AP) —" or "LONDON, Dec 18 (Reuters) -".
 func StripWireDateline(text string) string {
@@ -182,7 +216,7 @@ func ExtractEntities(headline, lead string) []string {
 		out = append(out, ent)
 	}
 
-	segments := []string{StripWireDateline(headline), StripWireDateline(lead)}
+	segments := []string{StripWireDateline(StripPublisherSuffix(headline)), StripWireDateline(lead)}
 	for _, seg := range segments {
 		if seg == "" || len(out) >= maxExtractedEntities {
 			continue

@@ -21,12 +21,16 @@ import (
 func TestBrowserSidecar_RenderHTML(t *testing.T) {
 	var gotPath, gotMethod string
 	var gotPayload struct {
-		URL       string `json:"url"`
-		Cookie    string `json:"cookie"`
-		TimeoutMS int    `json:"timeout_ms"`
+		Cmd        string `json:"cmd"`
+		URL        string `json:"url"`
+		MaxTimeout int    `json:"maxTimeout"`
+		Cookies    []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"cookies"`
 	}
 	status := http.StatusOK
-	respBody := `{"html":"<html><body><article><p>Rendered text</p></article></body></html>"}`
+	respBody := `{"status":"ok","message":"Challenge not detected!","solution":{"url":"https://news.example/story","status":200,"response":"<html><body><article><p>Rendered text</p></article></body></html>"}}`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -38,30 +42,52 @@ func TestBrowserSidecar_RenderHTML(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sidecar := archive.NewBrowserSidecar(srv.URL+"/", nil)
-	html, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", "sid=xyz")
+	// Trailing "/v1/" is normalized to avoid "/v1/v1".
+	sidecar := archive.NewBrowserSidecar(srv.URL+"/v1/", nil)
+	html, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", "sid=xyz; theme=dark=1")
 	if err != nil {
 		t.Fatalf("RenderHTML success error: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/render" {
-		t.Fatalf("request = %s %s, want POST /render", gotMethod, gotPath)
+	if gotMethod != http.MethodPost || gotPath != "/v1" {
+		t.Fatalf("request = %s %s, want POST /v1", gotMethod, gotPath)
 	}
-	if gotPayload.URL != "https://news.example/story" || gotPayload.Cookie != "sid=xyz" || gotPayload.TimeoutMS != 15000 {
-		t.Fatalf("payload = %+v, want url/cookie/15000", gotPayload)
+	if gotPayload.Cmd != "request.get" || gotPayload.URL != "https://news.example/story" || gotPayload.MaxTimeout != 60000 {
+		t.Fatalf("payload = %+v, want cmd=request.get url/60000", gotPayload)
+	}
+	if len(gotPayload.Cookies) != 2 || gotPayload.Cookies[0].Name != "sid" || gotPayload.Cookies[0].Value != "xyz" || gotPayload.Cookies[1].Name != "theme" || gotPayload.Cookies[1].Value != "dark=1" {
+		t.Fatalf("cookies = %+v, want sid=xyz and theme=dark=1", gotPayload.Cookies)
 	}
 	if !strings.Contains(html, "Rendered text") {
 		t.Fatalf("html = %q, want rendered content", html)
 	}
 
-	// Non-2xx status code returns error.
+	// Non-2xx status code returns error even when JSON status is "ok".
 	status = http.StatusBadGateway
 	if _, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", ""); err == nil {
 		t.Fatal("expected error for HTTP 502")
 	}
 
-	// Empty html returns error.
+	// Non-ok FlareSolverr status returns error including status text when message is empty.
 	status = http.StatusOK
-	respBody = `{"html":"   "}`
+	respBody = `{"status":"error","message":""}`
+	if _, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", ""); err == nil || !strings.Contains(err.Error(), `"error"`) {
+		t.Fatalf("expected error containing status text, got %v", err)
+	}
+
+	// Non-ok FlareSolverr status with message includes message.
+	respBody = `{"status":"error","message":"timeout exceeded"}`
+	if _, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", ""); err == nil || !strings.Contains(err.Error(), "timeout exceeded") {
+		t.Fatalf("expected error containing message, got %v", err)
+	}
+
+	// Target error status in solution returns error.
+	respBody = `{"status":"ok","solution":{"status":403,"response":"<html>blocked</html>"}}`
+	if _, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", ""); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected error for target 403, got %v", err)
+	}
+
+	// Empty html returns error.
+	respBody = `{"status":"ok","solution":{"status":200,"response":"   "}}`
 	if _, err := sidecar.RenderHTML(context.Background(), "https://news.example/story", ""); err == nil {
 		t.Fatal("expected error for empty html")
 	}
@@ -83,9 +109,11 @@ func TestFetchReaderView_BrowserSidecarFallback(t *testing.T) {
 	ctx := context.Background()
 	database, v, userID := setupTestDBAndVault(t)
 
+	originStatus := http.StatusOK
 	originHTML := `<html><head><title>JS Shell</title></head><body><div id="app"></div></body></html>`
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(originStatus)
 		_, _ = w.Write([]byte(originHTML))
 	}))
 	defer origin.Close()
@@ -97,15 +125,29 @@ func TestFetchReaderView_BrowserSidecarFallback(t *testing.T) {
 	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sidecarCalls++
 		var req struct {
-			URL    string `json:"url"`
-			Cookie string `json:"cookie"`
+			Cmd     string `json:"cmd"`
+			URL     string `json:"url"`
+			Cookies []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"cookies"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		sidecarURL = req.URL
-		sidecarCookie = req.Cookie
+		parts := make([]string, 0, len(req.Cookies))
+		for _, c := range req.Cookies {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+		sidecarCookie = strings.Join(parts, "; ")
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(sidecarStatus)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"html": `<html><body><article><p>` + renderedFullBody + `</p></article></body></html>`,
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "ok",
+			"solution": map[string]any{
+				"url":      req.URL,
+				"status":   200,
+				"response": `<html><body><article><p>` + renderedFullBody + `</p></article></body></html>`,
+			},
 		})
 	}))
 	defer sidecarSrv.Close()
@@ -218,5 +260,20 @@ auth:
 	}
 	if !strings.Contains(rvLong.PlainText, renderedFullBody) {
 		t.Fatalf("PlainText = %q, want static body", rvLong.PlainText)
+	}
+
+	// 4. Origin 503 challenge triggers sidecar fallback.
+	originStatus = http.StatusServiceUnavailable
+	originHTML = `<html><body>Checking your browser...</body></html>`
+	sidecarStatus = http.StatusOK
+	rvChallenge, err := arch.FetchReaderView(ctx, userID, art.ID)
+	if err != nil {
+		t.Fatalf("FetchReaderView 503 challenge: %v", err)
+	}
+	if sidecarCalls != 3 {
+		t.Fatalf("sidecarCalls = %d, want 3 (sidecar should run on 503)", sidecarCalls)
+	}
+	if rvChallenge.FallbackToRSS || !strings.Contains(rvChallenge.PlainText, renderedFullBody) {
+		t.Fatalf("unexpected 503 challenge result: %+v", rvChallenge)
 	}
 }

@@ -167,12 +167,19 @@ func (a *Archiver) fetchArticleContent(
 		}
 	}
 
-	if !isSafeHTTPURL(article.CanonicalURL) {
+	targetURL := article.CanonicalURL
+	if !isSafeHTTPURL(targetURL) {
 		rv.FallbackToRSS = true
 		return rv, article, source, fallbackExtracted, nil
 	}
+	if isGoogleNewsArticleURL(targetURL) {
+		if resolved, resolveErr := resolveGoogleNewsURL(ctx, a.cloneClientForRequest(false), "", targetURL); resolveErr == nil && isSafeHTTPURL(resolved) {
+			targetURL = resolved
+			rv.CanonicalURL = resolved
+		}
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, article.CanonicalURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		rv.FallbackToRSS = true
 		return rv, article, source, fallbackExtracted, nil
@@ -191,6 +198,31 @@ func (a *Archiver) fetchArticleContent(
 		return rv, article, source, fallbackExtracted, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	shouldTryChallengeBypass := a.browserSidecar != nil &&
+		((resp.StatusCode == http.StatusForbidden && !usedCookie) || resp.StatusCode == http.StatusServiceUnavailable)
+	if shouldTryChallengeBypass {
+		if renderedHTML, renderErr := a.browserSidecar.RenderHTML(ctx, targetURL, cookieVal); renderErr == nil {
+			reExtracted := ExtractFromHTML(renderedHTML, targetURL, sel)
+			if strings.TrimSpace(reExtracted.PlainText) != "" {
+				rv.Title = firstNonEmpty(reExtracted.Title, rv.Title)
+				if reExtracted.Byline != "" {
+					byline := reExtracted.Byline
+					rv.Byline = &byline
+				}
+				if parsedPub, ok := parsePublishedAt(reExtracted.PublishedAt); ok {
+					rv.PublishedAt = parsedPub
+				}
+				rv.CleanHTML = reExtracted.CleanHTML
+				rv.PlainText = reExtracted.PlainText
+				rv.UsedAuthCookie = usedCookie
+				rv.AuthExpired = false
+				rv.FallbackToRSS = false
+				_ = a.db.UpdateArticleBody(ctx, article.ID, reExtracted.PlainText)
+				return rv, article, source, reExtracted, nil
+			}
+		}
+	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		rv.UsedAuthCookie = usedCookie
@@ -213,14 +245,14 @@ func (a *Archiver) fetchArticleContent(
 		return rv, article, source, fallbackExtracted, nil
 	}
 
-	baseURL := article.CanonicalURL
+	baseURL := targetURL
 	if resp.Request != nil && resp.Request.URL != nil {
 		baseURL = resp.Request.URL.String()
 	}
 
 	extracted := ExtractFromHTML(string(rawBody), baseURL, sel)
 	if a.browserSidecar != nil && len(strings.TrimSpace(extracted.PlainText)) < 120 {
-		if renderedHTML, renderErr := a.browserSidecar.RenderHTML(ctx, article.CanonicalURL, cookieVal); renderErr == nil {
+		if renderedHTML, renderErr := a.browserSidecar.RenderHTML(ctx, targetURL, cookieVal); renderErr == nil {
 			reExtracted := ExtractFromHTML(renderedHTML, baseURL, sel)
 			if strings.TrimSpace(reExtracted.PlainText) != "" {
 				extracted = reExtracted

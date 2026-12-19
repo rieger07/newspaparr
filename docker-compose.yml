@@ -6,6 +6,8 @@ services:
     ports:
       - "8080:8080"
     environment:
+      - PUID=1000
+      - PGID=1000
       - NEWSPAPARR_LISTEN_ADDR=:8080
       - NEWSPAPARR_CONFIG_DIR=/config
       - NEWSPAPARR_ARCHIVE_DIR=/archive
@@ -18,9 +20,21 @@ services:
       # Optional: trust reverse proxy Remote-User headers from these CIDRs only.
       # - NEWSPAPARR_AUTH_TRUST_PROXY_HEADERS=false
       # - NEWSPAPARR_TRUSTED_PROXIES=
+      # Optional: FlareSolverr browser sidecar for JS-heavy pages and Cloudflare challenges.
+      - NEWSPAPARR_BROWSER_SIDECAR_URL=http://flaresolverr:8191
     volumes:
       - ./data/config:/config
       - ./data/archive:/archive
+
+  # Optional P2 FlareSolverr sidecar for JS rendering and anti-bot challenges.
+  # Enable with: docker compose --profile browser up -d
+  flaresolverr:
+    image: ghcr.io/thephaseless/byparr:latest
+    container_name: newspaparr-flaresolverr
+    profiles: ["browser"]
+    restart: unless-stopped
+    environment:
+      - LOG_LEVEL=info
 
   # Optional P2 local ML sidecar (OpenAI-compatible HTTP endpoint).
   # Enable with: docker compose --profile ml up -d

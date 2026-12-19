@@ -71,9 +71,10 @@ func NewEngine(database *db.DB, adminUserID string, opts Options, onEvent func(e
 func (e *Engine) ClusterArticle(ctx context.Context, article db.Article) (db.Cluster, error) {
 	e.mu.Lock()
 
+	cleanHeadline := StripPublisherSuffix(article.Headline)
 	lead := articleLead(article)
 	rawText := articleText(article)
-	entities := ExtractEntities(article.Headline, lead)
+	entities := ExtractEntities(cleanHeadline, lead)
 	entitiesJSON := marshalStringSlice(entities)
 
 	var simHashPtr *int64
@@ -84,9 +85,9 @@ func (e *Engine) ClusterArticle(ctx context.Context, article db.Article) (db.Clu
 	}
 	minHash := ComputeMinHash(rawText, defaultMinHashCount)
 
-	inTokens := NormalizeTokens(article.Headline + " " + lead)
+	inTokens := NormalizeTokens(cleanHeadline + " " + lead)
 	inSlug := NormalizeTokens(article.URLSlugTokens)
-	queryTokens := TopQueryTokens(article.Headline, lead, article.URLSlugTokens, entities, defaultQueryTokens)
+	queryTokens := TopQueryTokens(cleanHeadline, lead, article.URLSlugTokens, entities, defaultQueryTokens)
 
 	winSec := int64(e.opts.WindowDuration.Seconds())
 	minPub := article.PublishedAt - winSec
@@ -498,11 +499,12 @@ func (e *Engine) scoreFTSCandidates(inPub int64, inTokens, inEntities, inSlug []
 		if fc.Article.ClusterID == nil {
 			continue
 		}
+		cleanCandHeadline := StripPublisherSuffix(fc.Article.Headline)
 		candLead := articleLead(fc.Article)
-		candTokens := NormalizeTokens(fc.Article.Headline + " " + candLead)
+		candTokens := NormalizeTokens(cleanCandHeadline + " " + candLead)
 		candEntities := parseStringSlice(fc.Article.EntitiesJSON)
 		if len(candEntities) == 0 {
-			candEntities = ExtractEntities(fc.Article.Headline, candLead)
+			candEntities = ExtractEntities(cleanCandHeadline, candLead)
 		}
 		candSlug := NormalizeTokens(fc.Article.URLSlugTokens)
 
@@ -798,7 +800,7 @@ func articleLead(a db.Article) string {
 }
 
 func articleText(a db.Article) string {
-	headline := StripWireDateline(a.Headline)
+	headline := StripWireDateline(StripPublisherSuffix(a.Headline))
 	if a.BodyText != nil && strings.TrimSpace(*a.BodyText) != "" {
 		return headline + "\n" + StripWireDateline(*a.BodyText)
 	}
