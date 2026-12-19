@@ -1,0 +1,36 @@
+schema_version: 1
+pack_id: clean-room-starter
+name: Clean-Room Starter Ownership Pack (Illustrative)
+version: "2026.1"
+license: CC0-1.0
+maintainer: newspaparr
+priority: 10
+disclaimer: "Illustrative clean-room starter pack using public ownership disclosures only; lean values are placeholders for user customization."
+
+sources:
+  - domain: apnews.com
+    display_name: Associated Press
+    lean: center
+    factuality: null
+    is_wire_service: true
+    ownership: "Associated Press (member-owned nonprofit news cooperative)"
+    funding_type: nonprofit_cooperative
+    source_url: https://www.ap.org/about/
+
+  - domain: reuters.com
+    display_name: Reuters
+    lean: center
+    factuality: null
+    is_wire_service: true
+    ownership: "Thomson Reuters Corporation (publicly traded)"
+    funding_type: public_company
+    source_url: https://www.reuters.com/about-us/
+
+  - domain: nytimes.com
+    display_name: The New York Times
+    lean: unknown
+    factuality: null
+    is_wire_service: false
+    ownership: "The New York Times Company (publicly traded; NYSE: NYT)"
+    funding_type: public_company
+    source_url: https://www.nytco.com/

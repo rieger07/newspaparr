@@ -1,0 +1,60 @@
+schema_version: 1
+id: nyt
+name: The New York Times
+homepage: https://www.nytimes.com
+domains:
+  - nytimes.com
+  - www.nytimes.com
+language: en
+is_wire_service: false
+
+defaults:
+  lean: unknown
+  factuality: null
+  ownership: "The New York Times Company (publicly traded; NYSE: NYT)"
+  funding_type: public_company
+  country: US
+
+rate_limit:
+  requests_per_minute: 6
+  burst: 2
+  min_poll_interval: 15m
+  respect_retry_after: true
+
+feeds:
+  - id: home-page
+    name: Home Page
+    url: https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml
+    category: world
+    poll_interval: 15m
+  - id: politics
+    name: Politics
+    url: https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml
+    category: politics
+    poll_interval: 30m
+  - id: business
+    name: Business
+    url: https://rss.nytimes.com/services/xml/rss/nyt/Business.xml
+    category: business
+    poll_interval: 30m
+
+extraction:
+  background_mode: rss_and_metadata_only
+  on_demand_strategy:
+    - json_ld
+    - css
+    - readability
+  selectors:
+    headline: ["h1[data-testid='headline']", "meta[property='og:title']"]
+    byline: ["span.last-byline", "meta[name='byl']"]
+    published_at: ["time[datetime]", "meta[property='article:published_time']"]
+    body: ["section[name='articleBody']", "article"]
+    remove: ["[data-testid='inline-message']", ".css-ad-slot", "footer"]
+  url_cleanup:
+    strip_query_params: ["smid", "smtyp", "unlocked_article_code", "utm_*"]
+
+auth:
+  mode: on_demand_cookie
+  auth_cookie_vault_key: "publisher.nyt.cookie"
+  on_missing_secret: "fallback_to_rss_summary"
+  on_http_401_403: "fallback_to_rss_summary_and_flag_expired"

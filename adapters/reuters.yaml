@@ -1,0 +1,60 @@
+schema_version: 1
+id: reuters
+name: Reuters
+homepage: https://www.reuters.com
+domains:
+  - reuters.com
+  - www.reuters.com
+language: en
+is_wire_service: true
+
+defaults:
+  lean: center
+  factuality: null
+  ownership: "Thomson Reuters Corporation (publicly traded)"
+  funding_type: public_company
+  country: GB
+
+rate_limit:
+  requests_per_minute: 10
+  burst: 2
+  min_poll_interval: 15m
+  user_agent: "Newspaparr/1.0 (+self-hosted)"
+  respect_retry_after: true
+
+# Reuters retired its legacy native XML RSS directories, so these feeds use
+# public Google News site-query RSS endpoints by default.
+feeds:
+  - id: top-stories
+    name: Reuters Top Stories
+    url: https://news.google.com/rss/search?q=site:reuters.com+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: world
+    poll_interval: 15m
+  - id: business
+    name: Reuters Business
+    url: https://news.google.com/rss/search?q=site:reuters.com/business+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: business
+    poll_interval: 30m
+  - id: technology
+    name: Reuters Technology
+    url: https://news.google.com/rss/search?q=site:reuters.com/technology+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: technology
+    poll_interval: 30m
+
+extraction:
+  strategy:
+    - json_ld
+    - open_graph
+    - readability
+    - css
+  selectors:
+    headline: ["h1[data-testid='Heading']", "meta[property='og:title']"]
+    byline: ["[data-testid='AuthorName']", "meta[name='article:author']"]
+    published_at: ["time[datetime]", "meta[property='article:published_time']"]
+    body: ["[data-testid='article-body']", "article"]
+    remove: ["[data-testid='promo-box']", "[data-testid='ad-slot']", "aside", "footer"]
+  url_cleanup:
+    strip_query_params: ["utm_*", "ref", "fbclid", "gclid"]
+
+auth:
+  mode: none

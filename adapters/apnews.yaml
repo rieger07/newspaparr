@@ -1,0 +1,60 @@
+schema_version: 1
+id: apnews
+name: Associated Press
+homepage: https://apnews.com
+domains:
+  - apnews.com
+  - www.apnews.com
+language: en
+is_wire_service: true
+
+defaults:
+  lean: center
+  factuality: null
+  ownership: "Associated Press (member-owned nonprofit news cooperative)"
+  funding_type: nonprofit_cooperative
+  country: US
+
+rate_limit:
+  requests_per_minute: 12
+  burst: 3
+  min_poll_interval: 10m
+  user_agent: "Newspaparr/1.0 (+self-hosted)"
+  respect_retry_after: true
+
+# AP News no longer publishes official native RSS directories, so these feeds
+# use public Google News site-query RSS endpoints by default.
+feeds:
+  - id: top-stories
+    name: AP Top Stories
+    url: https://news.google.com/rss/search?q=site:apnews.com/article+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: world
+    poll_interval: 10m
+  - id: politics
+    name: AP Politics
+    url: https://news.google.com/rss/search?q=site:apnews.com/article+politics+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: politics
+    poll_interval: 20m
+  - id: business
+    name: AP Business
+    url: https://news.google.com/rss/search?q=site:apnews.com/article+business+when:1d&hl=en-US&gl=US&ceid=US:en
+    category: business
+    poll_interval: 30m
+
+extraction:
+  strategy:
+    - json_ld
+    - open_graph
+    - readability
+    - css
+  selectors:
+    headline: ["h1.Page-headline", "meta[property='og:title']"]
+    byline: [".Page-authors", "meta[name='author']"]
+    published_at: ["bsp-timestamp", "meta[property='article:published_time']"]
+    body: [".RichTextStoryBody", "article"]
+    remove: [".Advertisement", ".Enhancement", ".Page-above", "aside", "footer"]
+  url_cleanup:
+    strip_query_params: ["utm_*", "ref", "fbclid", "gclid", "taid"]
+
+auth:
+  mode: none
