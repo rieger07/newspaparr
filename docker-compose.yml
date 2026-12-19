@@ -1,0 +1,33 @@
+services:
+  newspaparr:
+    build: .
+    container_name: newspaparr
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - NEWSPAPARR_LISTEN_ADDR=:8080
+      - NEWSPAPARR_CONFIG_DIR=/config
+      - NEWSPAPARR_ARCHIVE_DIR=/archive
+      - NEWSPAPARR_POLL_ENABLED=true
+      - NEWSPAPARR_RETENTION_DAYS=30
+      # Optional: supply a 32-byte base64 or hex master key (otherwise /config/master.key is auto-generated).
+      # - NEWSPAPARR_MASTER_KEY=
+      # Optional: allow private LAN services (e.g. local ntfy/Ollama) through SSRF egress guard.
+      # - NEWSPAPARR_ALLOW_PRIVATE_EGRESS=
+      # Optional: trust reverse proxy Remote-User headers from these CIDRs only.
+      # - NEWSPAPARR_AUTH_TRUST_PROXY_HEADERS=false
+      # - NEWSPAPARR_TRUSTED_PROXIES=
+    volumes:
+      - ./data/config:/config
+      - ./data/archive:/archive
+
+  # Optional P2 local ML sidecar (OpenAI-compatible HTTP endpoint).
+  # Enable with: docker compose --profile ml up -d
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: newspaparr-ollama
+  #   profiles: ["ml"]
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./data/ollama:/root/.ollama
